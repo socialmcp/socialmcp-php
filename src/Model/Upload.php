@@ -28,4 +28,22 @@ final class Upload extends Model
         $this->uploadUrl = self::str($data, 'uploadUrl');
         $this->expiresAt = self::str($data, 'expiresAt');
     }
+
+    /**
+     * What var_dump(), print_r() and debuggers show: never the upload link (whoever has it can upload).
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'id' => $this->id,
+            'mediaId' => $this->mediaId,
+            'size' => $this->size,
+            'partSize' => $this->partSize,
+            'parts' => $this->parts,
+            'uploadUrl' => '(hidden)',
+            'expiresAt' => $this->expiresAt,
+        ];
+    }
 }

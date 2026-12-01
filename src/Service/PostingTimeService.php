@@ -40,7 +40,7 @@ final class PostingTimeService extends AbstractService
             'to' => self::scalar(Client::iso($params['to'])),
         ], opts: $opts);
 
-        return OpenPostingTime::mapList(\is_array($r['open'] ?? null) ? $r['open'] : [], OpenPostingTime::class);
+        return OpenPostingTime::mapList(self::listIn($r, 'open'), OpenPostingTime::class);
     }
 
     /**
@@ -58,7 +58,7 @@ final class PostingTimeService extends AbstractService
             'units' => $params['units'] ?? null,
         ], opts: $opts);
 
-        return OpenPostingTime::mapList(\is_array($r['next'] ?? null) ? $r['next'] : [], OpenPostingTime::class);
+        return OpenPostingTime::mapList(self::listIn($r, 'next'), OpenPostingTime::class);
     }
 
     private static function scalar(mixed $v): ?string

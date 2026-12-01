@@ -66,8 +66,18 @@ final class LiveTest extends TestCase
         self::assertSame($again->id, $repeat->id);
 
         try {
+            // A second's margin: the server's clock and ours may differ a little.
+            $beforeEdit = new \DateTimeImmutable('-1 second');
             $edited = $social->posts->update($created->id, ['text' => 'SDK live test, edited']);
             self::assertSame('SDK live test, edited', $edited->parts[0]->text);
+            self::assertGreaterThanOrEqual($beforeEdit->getTimestamp(), (new \DateTimeImmutable($edited->updatedAt))->getTimestamp());
+
+            // What changed since just before the edit includes the edited post.
+            $changed = [];
+            foreach ($social->posts->listAll(['updatedSince' => $beforeEdit]) as $p) {
+                $changed[$p->id] = $p->parts[0]->text ?? null;
+            }
+            self::assertSame('SDK live test, edited', $changed[$created->id] ?? null);
 
             $found = [];
             foreach ($social->posts->listAll(['from' => $when->modify('-1 day'), 'to' => $when->modify('+1 day')]) as $p) {

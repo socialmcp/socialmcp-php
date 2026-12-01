@@ -60,6 +60,23 @@ final class ClientTest extends TestCase
         self::assertSame('application/json', $h->header('accept'));
     }
 
+    public function testItsOwnAuthUserAgentAndClientHeadersWinOverDefaultHeaders(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['json' => ['user' => ['id' => 'u1']]]);
+        $social = new Client(['apiKey' => 'smcp_test', 'baseUrl' => self::$api->url, 'defaultHeaders' => [
+            'authorization' => 'Bearer someone_else',
+            'user-agent' => 'my-app/1.0',
+            'X-SOCIALMCP-CLIENT' => 'other/9',
+            'X-Request-Source' => 'billing-job',
+        ]]);
+        $social->me();
+        $h = self::$api->seen()[0];
+        self::assertSame('Bearer smcp_test', $h->header('authorization'));
+        self::assertSame('socialmcp-php/'.Client::VERSION, $h->header('user-agent'));
+        self::assertSame('php/'.Client::VERSION, $h->header('x-socialmcp-client'));
+        self::assertSame('billing-job', $h->header('x-request-source'));
+    }
+
     public function testReadsTheKeyAndBaseUrlFromTheEnvironment(): void
     {
         self::setEnv('SOCIALMCP_API_KEY', 'smcp_env');
@@ -310,6 +327,55 @@ final class ClientTest extends TestCase
         ));
     }
 
+    public function testListAllStopsOnAnEmptyNextCursor(): void
+    {
+        // Answers once: following the empty cursor would hit no route and throw.
+        self::$api->on('GET', '/api/v1/posts', ['json' => ['posts' => [self::post(['id' => 'a'])], 'nextCursor' => '']], 1);
+        $ids = array_map(static fn (Post $p) => $p->id, iterator_to_array($this->social->posts->listAll(), false));
+        self::assertSame(['a'], $ids);
+        self::assertCount(1, self::$api->seen());
+    }
+
+    public function testListsPostsChangedSinceATimeOnEveryPageAndReadsUpdatedAt(): void
+    {
+        self::$api->on('GET', '/api/v1/posts', ['query' => ['cursor' => null], 'json' => ['posts' => [self::post(['id' => 'a', 'updatedAt' => '2030-01-01T09:00:00.000Z'])], 'nextCursor' => 'c2']]);
+        self::$api->on('GET', '/api/v1/posts', ['query' => ['cursor' => 'c2'], 'json' => ['posts' => [self::post(['id' => 'b', 'updatedAt' => '2030-01-01T09:05:00.000Z'])], 'nextCursor' => null]]);
+
+        $since = new \DateTimeImmutable('2030-01-01 10:00:00', new \DateTimeZone('Europe/Paris'));
+        $page = $this->social->posts->list(['updatedSince' => '2030-01-01T09:00:00Z']);
+        self::assertSame('2030-01-01T09:00:00.000Z', $page->posts[0]->updatedAt);
+        $posts = iterator_to_array($this->social->posts->listAll(['updatedSince' => $since, 'status' => ['published', 'failed']]), false);
+        self::assertSame(['a', 'b'], array_map(static fn (Post $p) => $p->id, $posts));
+        self::assertSame('2030-01-01T09:05:00.000Z', $posts[1]->updatedAt);
+        self::assertSame([
+            'updatedSince=2030-01-01T09%3A00%3A00Z',
+            'updatedSince=2030-01-01T09%3A00%3A00.000Z&status=published%2Cfailed',
+            'updatedSince=2030-01-01T09%3A00%3A00.000Z&status=published%2Cfailed&cursor=c2',
+        ], array_map(static fn ($r) => $r->query, self::$api->seen()));
+    }
+
+    public function testAResponseMissingItsListIsAnErrorNotAnEmptyList(): void
+    {
+        // A proxy's page or an old server: "no list" must never read as "nothing there".
+        self::$api->on('GET', '/api/v1/posts', ['json' => ['nextCursor' => null]]);
+        self::$api->on('GET', '/api/v1/networks', ['json' => ['ok' => true]]);
+        self::$api->on('GET', '/api/v1/accounts', ['json' => ['accounts' => null]]);
+        self::$api->on('GET', '/api/v1/posting-times/open', ['json' => new \stdClass()]);
+        self::$api->on('GET', '/api/v1/posting-times/next', ['json' => ['next' => 'soon']]);
+        $calls = [
+            'posts' => fn () => $this->social->posts->list(),
+            'networks' => fn () => $this->social->networks->list(),
+            'accounts' => fn () => $this->social->accounts->list(),
+            'open' => fn () => $this->social->postingTimes->open(['from' => '2030-01-01T00:00:00Z', 'to' => '2030-01-02T00:00:00Z']),
+            'next' => fn () => $this->social->postingTimes->next(['accounts' => ['acc_1']]),
+        ];
+        foreach ($calls as $list => $call) {
+            $e = self::catch($call);
+            self::assertSame(SocialMCPException::class, $e::class);
+            self::assertStringContainsString("no {$list} list", $e->getMessage());
+        }
+    }
+
     // Errors
 
     public function testTurnsErrorBodiesIntoTypedExceptionsWithCodeMessageAndDetails(): void
@@ -356,6 +422,15 @@ final class ClientTest extends TestCase
         self::assertSame('teapot', $e->errorCode);
     }
 
+    public function testASuccessBodyThatIsNotJsonIsTheBaseErrorAndIsNotRetried(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['raw' => '<html>Sign in to the Wi-Fi</html>']);
+        $e = self::catch(fn () => $this->social->me());
+        self::assertSame(SocialMCPException::class, $e::class);
+        self::assertStringContainsString('not JSON', $e->getMessage());
+        self::assertCount(1, self::$api->seen());
+    }
+
     // Retries
 
     public function testRetries503AndHonoursRetryAfterSendingTheSameIdempotencyKey(): void
@@ -377,6 +452,17 @@ final class ClientTest extends TestCase
         $started = microtime(true);
         $this->social->me();
         self::assertGreaterThanOrEqual(0.95, microtime(true) - $started);
+    }
+
+    public function testFallsBackToBackoffWhenRetryAfterIsNotAFiniteNumber(): void
+    {
+        // 1e999 reads as infinity: honouring it would mean the 60-second cap, not a short backoff.
+        self::$api->on('GET', '/api/v1/me', ['status' => 503, 'headers' => ['Retry-After' => '1e999']], 1);
+        self::$api->on('GET', '/api/v1/me', ['json' => ['user' => ['id' => 'u1']]]);
+        $started = microtime(true);
+        self::assertSame('u1', $this->social->me()->user->id);
+        self::assertLessThan(3, microtime(true) - $started);
+        self::assertCount(2, self::$api->seen());
     }
 
     public function testGivesUpAfterMaxRetriesWithTheLastError(): void
@@ -417,6 +503,15 @@ final class ClientTest extends TestCase
         self::$api->on('GET', '/api/v1/me', ['action' => 'hang']);
         $started = microtime(true);
         $e = self::catch(fn () => $this->social->me(['timeout' => 0.2, 'maxRetries' => 0]));
+        self::assertInstanceOf(ApiTimeoutException::class, $e);
+        self::assertLessThan(2, microtime(true) - $started);
+    }
+
+    public function testTheTimeoutCoversTheBodyNotJustTheHeaders(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['action' => 'stall', 'json' => ['user' => ['id' => 'u1', 'name' => str_repeat('a', 100)]]]);
+        $started = microtime(true);
+        $e = self::catch(fn () => $this->social->me(['timeout' => 0.3, 'maxRetries' => 0]));
         self::assertInstanceOf(ApiTimeoutException::class, $e);
         self::assertLessThan(2, microtime(true) - $started);
     }
@@ -562,6 +657,95 @@ final class ClientTest extends TestCase
         $body = self::$api->seen()[0]->body;
         self::assertStringContainsString('filename="Screenshot 2026-12-01 at 09.00.00.png"', $body);
         self::assertStringContainsString('Content-Type: image/png', $body);
+    }
+
+    public function testSendsAnExplicitVideoContentTypeAsAVideoWhateverTheName(): void
+    {
+        $origin = self::$api->origin;
+        self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => [
+            'id' => 'upl_8', 'mediaId' => 'med_8', 'size' => 4, 'partSize' => 10, 'parts' => 1,
+            'uploadUrl' => "{$origin}/u/upl_8", 'expiresAt' => 'z',
+        ]]);
+        self::$api->on('PUT', '/u/upl_8/parts/1', ['json' => new \stdClass()]);
+        self::$api->on('POST', '/u/upl_8/complete', ['json' => ['id' => 'med_8', 'mime' => 'video/mp4']]);
+        $media = $this->social->media->upload(Utils::streamFor('ftyp'), ['filename' => 'recording.bin', 'contentType' => 'Video/MP4']);
+        self::assertSame('med_8', $media->id);
+        self::assertSame(['POST /api/v1/uploads', 'PUT /u/upl_8/parts/1', 'POST /u/upl_8/complete'], array_map(static fn ($r) => $r->line(), self::$api->seen()));
+    }
+
+    public function testRefusesAnEmptyFileBeforeAnyRequest(): void
+    {
+        $file = sys_get_temp_dir().'/empty-'.bin2hex(random_bytes(4)).'.mp4';
+        file_put_contents($file, '');
+        try {
+            $e = self::catch(fn () => $this->social->media->upload($file));
+        } finally {
+            unlink($file);
+        }
+        self::assertSame(SocialMCPException::class, $e::class);
+        self::assertStringContainsString('empty', $e->getMessage());
+        self::assertSame([], self::$api->seen());
+    }
+
+    public function testRefusesAnUploadLinkThatDoesNotFitTheFile(): void
+    {
+        $origin = self::$api->origin;
+        $links = [
+            ['size' => 24, 'partSize' => 10, 'parts' => 3],  // another file's size
+            ['size' => 25, 'partSize' => 10, 'parts' => 2],  // the last 5 bytes would be cut
+            ['size' => 25, 'partSize' => 0, 'parts' => 3],   // no part size
+        ];
+        foreach ($links as $i => $link) {
+            self::$api->reset();
+            self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => $link + [
+                'id' => "upl_{$i}", 'mediaId' => "med_{$i}", 'uploadUrl' => "{$origin}/u/upl_{$i}", 'expiresAt' => 'z',
+            ]]);
+            self::$api->on('PUT', '#^/u/#', ['json' => new \stdClass()]);
+            self::$api->on('POST', '#^/u/#', ['json' => ['id' => "med_{$i}"]]);
+            $e = self::catch(fn () => $this->social->media->upload(Utils::streamFor(str_repeat('v', 25)), ['filename' => 'clip.mp4']));
+            self::assertSame(SocialMCPException::class, $e::class);
+            self::assertStringContainsString("doesn't fit this file (25 bytes)", $e->getMessage());
+            self::assertSame(['POST /api/v1/uploads'], array_map(static fn ($r) => $r->line(), self::$api->seen()));
+        }
+    }
+
+    public function testGivesEachVideoPartTenMinutesUnlessTheUploadHasItsOwnTimeout(): void
+    {
+        $origin = self::$api->origin;
+        $answer = function () use ($origin): void {
+            self::$api->reset();
+            self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => [
+                'id' => 'upl_9', 'mediaId' => 'med_9', 'size' => 4, 'partSize' => 10, 'parts' => 1,
+                'uploadUrl' => "{$origin}/u/upl_9", 'expiresAt' => 'z',
+            ]]);
+            self::$api->on('PUT', '/u/upl_9/parts/1', ['delay' => 0.6, 'json' => new \stdClass()]);
+            self::$api->on('POST', '/u/upl_9/complete', ['delay' => 0.6, 'json' => ['id' => 'med_9']]);
+        };
+        // A slow connection takes longer than the client's timeout: a part still gets its 10 minutes.
+        $social = new Client(['apiKey' => 'smcp_test', 'baseUrl' => self::$api->url, 'timeout' => 0.3, 'maxRetries' => 0]);
+        $answer();
+        self::assertSame('med_9', $social->media->upload(Utils::streamFor('moov'), ['filename' => 'clip.mov'])->id);
+        // A timeout passed for this upload holds for its parts too.
+        $answer();
+        $e = self::catch(fn () => $this->social->media->upload(Utils::streamFor('moov'), ['filename' => 'clip.mov', 'timeout' => 0.3, 'maxRetries' => 0]));
+        self::assertInstanceOf(ApiTimeoutException::class, $e);
+        self::assertSame(['POST /api/v1/uploads', 'PUT /u/upl_9/parts/1'], array_map(static fn ($r) => $r->line(), self::$api->seen()));
+    }
+
+    public function testAnUploadLinkNeverShowsInADumpOfTheUpload(): void
+    {
+        $link = self::$api->origin.'/u/upl_secret_link';
+        self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => [
+            'id' => 'upl_s', 'mediaId' => 'med_s', 'size' => 4, 'partSize' => 10, 'parts' => 1, 'uploadUrl' => $link, 'expiresAt' => 'z',
+        ]]);
+        $upload = $this->social->uploads->create(['size' => 4]);
+        ob_start();
+        var_dump($upload);
+        print_r($upload);
+        $dump = (string) ob_get_clean();
+        self::assertStringContainsString('upl_s', $dump);
+        self::assertStringNotContainsString('upl_secret_link', $dump);
+        self::assertSame($link, $upload->uploadUrl);
     }
 
     public function testExplainsAFileThatIsNotThere(): void

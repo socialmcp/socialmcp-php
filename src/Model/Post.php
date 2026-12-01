@@ -21,6 +21,8 @@ class Post extends Model
     /** Set when this post was split off another one because its accounts' posting slots differ. */
     public readonly ?string $splitFrom;
     public readonly ?string $publishedAt;
+    /** ISO 8601. The last time anything about the post changed: edited, moved, or a network's result. */
+    public readonly string $updatedAt;
     /** `api`, `cli`, `n8n`, `make`, `mcp` or `dashboard` */
     public readonly string $createdVia;
     public readonly ?string $createdByAgent;
@@ -39,6 +41,7 @@ class Post extends Model
         $this->slotAt = self::strOrNull($data, 'slotAt');
         $this->splitFrom = self::strOrNull($data, 'splitFrom');
         $this->publishedAt = self::strOrNull($data, 'publishedAt');
+        $this->updatedAt = self::str($data, 'updatedAt');
         $this->createdVia = self::str($data, 'createdVia');
         $this->createdByAgent = self::strOrNull($data, 'createdByAgent');
         $this->needsApproval = self::bool($data, 'needsApproval');

@@ -7,7 +7,8 @@
  *
  * Listens on a free port on 127.0.0.1 and prints it. Answers from <state-dir>/routes.json (written by the
  * test; first matching route wins, `times` counts down) and logs every request to <state-dir>/seen.jsonl.
- * A route's `action` can be `drop` (close the connection without answering) or `hang` (never answer).
+ * A route's `action` can be `drop` (close the connection without answering), `hang` (never answer) or
+ * `stall` (send the headers and half the body, then nothing more). `delay` (seconds) waits before answering.
  */
 
 declare(strict_types=1);
@@ -54,6 +55,9 @@ while (true) {
         $hanging[] = $conn;
         continue;
     }
+    if (isset($route['delay'])) {
+        usleep((int) ((float) $route['delay'] * 1_000_000));
+    }
     $headers = array_change_key_case($route['headers'] ?? [], CASE_LOWER);
     if (array_key_exists('raw', $route)) {
         $body = (string) $route['raw'];
@@ -61,6 +65,12 @@ while (true) {
     } else {
         $body = json_encode($route['json'] ?? new stdClass(), JSON_UNESCAPED_SLASHES);
         $headers += ['content-type' => 'application/json'];
+    }
+    if ($action === 'stall') {
+        $out = "HTTP/1.1 200 Status\r\ncontent-type: application/json\r\ncontent-length: ".strlen($body)."\r\n\r\n";
+        @fwrite($conn, $out.substr($body, 0, intdiv(strlen($body), 2)));
+        $hanging[] = $conn;
+        continue;
     }
     respond($conn, (int) ($route['status'] ?? 200), $headers, (string) $body);
 }
@@ -80,7 +90,9 @@ function readRequest($conn): ?array
     $headers = [];
     while (($h = fgets($conn)) !== false && trim($h) !== '') {
         [$k, $v] = explode(':', $h, 2) + [1 => ''];
-        $headers[strtolower(trim($k))] = trim($v);
+        $k = strtolower(trim($k));
+        // A header sent twice reads as one, its values joined, as real servers read it.
+        $headers[$k] = isset($headers[$k]) ? $headers[$k].', '.trim($v) : trim($v);
     }
     if (strtolower($headers['expect'] ?? '') === '100-continue') {
         fwrite($conn, "HTTP/1.1 100 Continue\r\n\r\n");

@@ -66,7 +66,7 @@ final class FakeApi
     /**
      * Answer requests to method + path (an exact path, or a regex starting with #).
      *
-     * @param array{status?: int, json?: mixed, raw?: string, headers?: array<string, string>, action?: 'drop'|'hang', query?: array<string, string|null>} $answer
+     * @param array{status?: int, json?: mixed, raw?: string, headers?: array<string, string>, action?: 'drop'|'hang'|'stall', delay?: float, query?: array<string, string|null>} $answer
      * @param int|null $times how many requests this answers (default: all of them)
      */
     public function on(string $method, string $path, array $answer = [], ?int $times = null): void

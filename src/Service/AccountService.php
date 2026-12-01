@@ -20,7 +20,7 @@ final class AccountService extends AbstractService
     {
         $r = $this->client->request('GET', '/accounts', opts: $opts);
 
-        return Account::mapList(\is_array($r['accounts'] ?? null) ? $r['accounts'] : [], Account::class);
+        return Account::mapList(self::listIn($r, 'accounts'), Account::class);
     }
 
     /**

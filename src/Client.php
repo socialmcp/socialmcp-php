@@ -42,6 +42,8 @@ final class Client
     public const DEFAULT_BASE_URL = 'https://getsocialmcp.com/api/v1';
     private const KEYS_URL = 'https://getsocialmcp.com/app/settings?section=developers';
     private const RETRY_STATUSES = [408, 500, 502, 503, 504];
+    /** Headers the SDK sets itself: a default header by one of these names (in any case) is dropped. */
+    private const OWN_HEADERS = ['authorization', 'user-agent', 'x-socialmcp-client'];
 
     /** The API root, without a trailing slash. */
     public readonly string $baseUrl;
@@ -97,7 +99,11 @@ final class Client
         $this->timeout = (float) ($options['timeout'] ?? 60);
         $this->maxRetries = $options['maxRetries'] ?? 2;
         $this->http = $options['httpClient'] ?? new GuzzleClient();
-        $this->defaultHeaders = $options['defaultHeaders'] ?? [];
+        $this->defaultHeaders = array_filter(
+            $options['defaultHeaders'] ?? [],
+            static fn (string $name): bool => !\in_array(strtolower($name), self::OWN_HEADERS, true),
+            \ARRAY_FILTER_USE_KEY,
+        );
 
         $this->networks = new NetworkService($this);
         $this->settings = new SettingsService($this);
@@ -295,6 +301,9 @@ final class Client
         }
         if (is_numeric($value)) {
             $seconds = (float) $value;
+            if (!is_finite($seconds)) {
+                return null; // 1e999 and the like: back off instead
+            }
         } else {
             $time = strtotime($value);
             if ($time === false) {

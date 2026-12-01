@@ -19,6 +19,6 @@ final class NetworkService extends AbstractService
     {
         $r = $this->client->request('GET', '/networks', opts: $opts);
 
-        return NetworkInfo::mapList(\is_array($r['networks'] ?? null) ? $r['networks'] : [], NetworkInfo::class);
+        return NetworkInfo::mapList(self::listIn($r, 'networks'), NetworkInfo::class);
     }
 }

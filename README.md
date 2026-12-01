@@ -120,6 +120,13 @@ $page->nextCursor; // pass as 'cursor' for the next page
 foreach ($social->posts->listAll(['status' => ['failed', 'missed']]) as $post) {
     $social->posts->retry($post->id);
 }
+
+// Catch every post that published or failed since you last checked
+$lastChecked = new DateTimeImmutable('-1 hour');
+foreach ($social->posts->listAll(['updatedSince' => $lastChecked, 'status' => ['published', 'partial', 'failed']]) as $post) {
+    echo $post->status, ' ', $post->id, PHP_EOL;
+    $lastChecked = $post->updatedAt; // oldest change first, so this is where to pick up next time
+}
 ```
 
 ### Edit, cancel, delete

@@ -10,6 +10,7 @@ use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\StreamInterface;
 use SocialMCP\Exception\SocialMCPException;
 use SocialMCP\Model\Media;
+use SocialMCP\Model\Upload;
 
 final class MediaService extends AbstractService
 {
@@ -26,6 +27,9 @@ final class MediaService extends AbstractService
         'm4v' => 'video/mp4',
         'mov' => 'video/quicktime',
     ];
+
+    /** Each video part (and complete) gets this long, or the client's timeout if longer, unless the upload has its own. */
+    public const PART_TIMEOUT = 600;
 
     /** Types that say nothing about the file. */
     private const GENERIC_TYPES = ['', 'application/octet-stream', 'binary/octet-stream'];
@@ -80,10 +84,13 @@ final class MediaService extends AbstractService
                 $stream = $spool;
                 $size = (int) $spool->getSize();
             }
+            if ($size === 0) {
+                throw new SocialMCPException("{$name} is empty (0 bytes): there is nothing to upload.");
+            }
             // A generic type says nothing (browsers send application/octet-stream for .mov often
             // enough): then the file name decides, so a video is sent as a video.
-            $type = trim($options['contentType'] ?? '');
-            if (\in_array(strtolower($type), self::GENERIC_TYPES, true)) {
+            $type = strtolower(trim($options['contentType'] ?? ''));
+            if (\in_array($type, self::GENERIC_TYPES, true)) {
                 $type = self::typeFor($name);
             }
 
@@ -103,6 +110,10 @@ final class MediaService extends AbstractService
             }
 
             $upload = $this->client->uploads->create(['size' => $size, 'alt' => $alt], $opts);
+            self::checkUpload($upload, $size);
+            // Sending a part takes as long as the connection needs: unless you set a timeout for this upload,
+            // each part (and complete, which puts the video together) gets 10 minutes, or the client's timeout if longer.
+            $opts['timeout'] ??= max($this->client->timeout, self::PART_TIMEOUT);
             for ($n = 1; $n <= $upload->parts; ++$n) {
                 $offset = ($n - 1) * $upload->partSize;
                 $part = new LimitStream($stream, min($upload->partSize, $size - $offset), $offset);
@@ -153,6 +164,23 @@ final class MediaService extends AbstractService
         $name = \is_string($uri) && !str_contains($uri, '://') ? basename($uri) : 'file';
 
         return [$file, $filename ?? $name, false];
+    }
+
+    /** The upload link must be for this file: its parts have to cover it exactly, or the video would be cut or padded. */
+    private static function checkUpload(Upload $upload, int $size): void
+    {
+        $ok = $upload->size === $size
+            && $upload->partSize > 0
+            && $upload->parts === intdiv($size + $upload->partSize - 1, $upload->partSize);
+        if (!$ok) {
+            throw new SocialMCPException(\sprintf(
+                "The upload link doesn't fit this file (%d bytes): it is for %d bytes in %d parts of %d. Nothing was sent.",
+                $size,
+                $upload->size,
+                $upload->parts,
+                $upload->partSize,
+            ));
+        }
     }
 
     private static function typeFor(string $name): string

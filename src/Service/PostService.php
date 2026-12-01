@@ -42,15 +42,18 @@ final class PostService extends AbstractService
     }
 
     /**
-     * One page of posts. Newest first; with `from` (a calendar range), earliest first.
+     * One page of posts. Newest first; with `from` (a calendar range), earliest first; with `updatedSince`,
+     * the least recently changed first.
      *
      * @param array{
      *     from?: string|\DateTimeInterface,
      *     to?: string|\DateTimeInterface,
+     *     updatedSince?: string|\DateTimeInterface,
      *     status?: string|list<string>,
      *     limit?: int,
      *     cursor?: string|null,
-     * } $params `status`: scheduled, publishing, published, partial, failed, missed, canceled; `limit`: 1–500
+     * } $params `updatedSince`: only posts changed at or after this time (pass the `updatedAt` of the last post
+     *          you saw); `status`: scheduled, publishing, published, partial, failed, missed, canceled; `limit`: 1–500
      * @param array{timeout?: float|int, maxRetries?: int} $opts
      */
     public function list(array $params = [], array $opts = []): PostPage
@@ -58,14 +61,19 @@ final class PostService extends AbstractService
         $status = $params['status'] ?? null;
         $from = Client::iso($params['from'] ?? null);
         $to = Client::iso($params['to'] ?? null);
+        $updatedSince = Client::iso($params['updatedSince'] ?? null);
 
-        return PostPage::from($this->client->request('GET', '/posts', [
+        $page = $this->client->request('GET', '/posts', [
             'from' => \is_string($from) ? $from : null,
             'to' => \is_string($to) ? $to : null,
+            'updatedSince' => \is_string($updatedSince) ? $updatedSince : null,
             'status' => \is_array($status) ? implode(',', $status) : $status,
             'limit' => $params['limit'] ?? null,
             'cursor' => $params['cursor'] ?? null,
-        ], opts: $opts));
+        ], opts: $opts);
+        self::listIn($page, 'posts');
+
+        return PostPage::from($page);
     }
 
     /**
@@ -80,6 +88,7 @@ final class PostService extends AbstractService
      * @param array{
      *     from?: string|\DateTimeInterface,
      *     to?: string|\DateTimeInterface,
+     *     updatedSince?: string|\DateTimeInterface,
      *     status?: string|list<string>,
      *     limit?: int,
      * } $params
