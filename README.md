@@ -261,6 +261,8 @@ class AnnounceRelease implements ShouldQueue
 }
 ```
 
+Uploads from a form go straight through: `$social->media->upload($request->file('video'), ['alt' => $request->input('alt')])` uses the file's own name, so a video is sent as a video.
+
 ## Also available
 
 [Node.js](https://github.com/socialmcp/socialmcp-node) · [Python](https://github.com/socialmcp/socialmcp-python) · [Go](https://github.com/socialmcp/socialmcp-go) · [Ruby](https://github.com/socialmcp/socialmcp-ruby) · [Java](https://github.com/socialmcp/socialmcp-java) · [.NET](https://github.com/socialmcp/socialmcp-dotnet) · [Rust](https://github.com/socialmcp/socialmcp-rust) · [CLI](https://github.com/socialmcp/socialmcp-cli) · [n8n](https://github.com/socialmcp/n8n-nodes-socialmcp) · [MCP server for AI agents](https://getsocialmcp.com/docs/mcp)

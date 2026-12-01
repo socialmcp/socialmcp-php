@@ -78,11 +78,15 @@ final class Client
      */
     public function __construct(array $options = [])
     {
-        $apiKey = $options['apiKey'] ?? self::env('SOCIALMCP_API_KEY');
-        if ($apiKey === null || $apiKey === '') {
+        $apiKey = trim($options['apiKey'] ?? self::env('SOCIALMCP_API_KEY') ?? '');
+        if ($apiKey === '') {
             throw new SocialMCPException(
                 "No API key. Pass ['apiKey' => ...] or set the SOCIALMCP_API_KEY environment variable. Create a key at ".self::KEYS_URL,
             );
+        }
+        if (preg_match('/[^\x21-\x7E]/', $apiKey) === 1) {
+            // Never repeat the key: this message can end up in logs.
+            throw new SocialMCPException('The API key has characters an API key never has (spaces, line breaks or non-ASCII). Copy it again from '.self::KEYS_URL);
         }
         $this->apiKey = $apiKey;
         $this->baseUrl = rtrim($options['baseUrl'] ?? self::env('SOCIALMCP_BASE_URL') ?? self::DEFAULT_BASE_URL, '/');
@@ -112,6 +116,16 @@ final class Client
     }
 
     /**
+     * What var_dump(), print_r() and debuggers show: never the API key.
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return ['baseUrl' => $this->baseUrl, 'timeout' => $this->timeout, 'maxRetries' => $this->maxRetries];
+    }
+
+    /**
      * Calls the API and returns the decoded JSON body.
      *
      * @internal
@@ -133,7 +147,11 @@ final class Client
         $body = null;
         if ($json !== null) {
             $headers['Content-Type'] = 'application/json';
-            $body = json_encode($json === [] ? new \stdClass() : $json, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
+            try {
+                $body = json_encode($json === [] ? new \stdClass() : $json, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
+            } catch (\JsonException $e) {
+                throw new SocialMCPException('Could not send the request as JSON: '.$e->getMessage().'. Text must be UTF-8 (convert it with mb_convert_encoding()).', 0, $e);
+            }
         }
 
         return $this->send($method, $url, $headers, $body, $opts);
@@ -154,13 +172,15 @@ final class Client
     {
         $maxRetries = $opts['maxRetries'] ?? $this->maxRetries;
         $timeout = (float) ($opts['timeout'] ?? $this->timeout);
-        $headers = ['Accept' => 'application/json'] + $headers;
+        // A new variable, not $headers: a stack trace shows a parameter's current value, and the key
+        // must never show up in one.
+        $sent = ['Accept' => 'application/json'] + $headers;
         if ($authed) {
-            $headers = [
+            $sent = [
                 'User-Agent' => 'socialmcp-php/'.self::VERSION,
                 'X-SocialMCP-Client' => 'php/'.self::VERSION,
-            ] + $this->defaultHeaders + $headers;
-            $headers['Authorization'] = 'Bearer '.$this->apiKey;
+            ] + $this->defaultHeaders + $sent;
+            $sent['Authorization'] = 'Bearer '.$this->apiKey;
         }
 
         for ($attempt = 0; ; ++$attempt) {
@@ -168,21 +188,23 @@ final class Client
                 $body->rewind();
             }
             try {
-                $response = $this->http->send(new Request($method, $url, $headers, $body), [
+                $response = $this->http->send(new Request($method, $url, $sent, $body), [
                     GuzzleOptions::TIMEOUT => $timeout,
                     GuzzleOptions::HTTP_ERRORS => false,
                 ]);
             } catch (TransferException $e) {
+                // Guzzle's exception holds the request, Authorization header and all: keep only its message.
+                $cause = new \RuntimeException($e::class.': '.$e->getMessage());
                 $error = self::isTimeout($e)
-                    ? new ApiTimeoutException(\sprintf('Request timed out after %s s.', $timeout), 0, $e)
-                    : new ApiConnectionException('Could not reach SocialMCP: '.$e->getMessage(), 0, $e);
+                    ? new ApiTimeoutException(\sprintf('Request timed out after %s s.', $timeout), 0, $cause)
+                    : new ApiConnectionException('Could not reach SocialMCP: '.$e->getMessage(), 0, $cause);
                 if ($attempt < $maxRetries) {
                     self::sleep(self::backoff($attempt));
                     continue;
                 }
                 throw $error;
             } catch (GuzzleException $e) {
-                throw new ApiConnectionException('Could not reach SocialMCP: '.$e->getMessage(), 0, $e);
+                throw new ApiConnectionException('Could not reach SocialMCP: '.$e->getMessage(), 0, new \RuntimeException($e::class.': '.$e->getMessage()));
             }
 
             $status = $response->getStatusCode();

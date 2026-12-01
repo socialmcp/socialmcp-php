@@ -19,6 +19,7 @@ use SocialMCP\Exception\SocialMCPException;
 use SocialMCP\Exception\UnprocessableEntityException;
 use SocialMCP\Model\CreatedPost;
 use SocialMCP\Model\Post;
+use SocialMCP\Tests\Support\ClientUploadedFile;
 use SocialMCP\Tests\Support\FakeApi;
 
 /**
@@ -79,6 +80,51 @@ final class ClientTest extends TestCase
         $this->expectException(SocialMCPException::class);
         $this->expectExceptionMessageMatches('/SOCIALMCP_API_KEY.*section=developers/');
         new Client();
+    }
+
+    public function testNeverShowsTheApiKeyWhenTheClientIsDumped(): void
+    {
+        $social = new Client(['apiKey' => 'smcp_secret_123', 'baseUrl' => self::$api->url]);
+        ob_start();
+        var_dump($social);
+        print_r($social->posts);
+        $dump = (string) ob_get_clean();
+        self::assertStringContainsString(self::$api->url, $dump);
+        self::assertStringNotContainsString('smcp_secret_123', $dump);
+    }
+
+    public function testNeverPutsTheApiKeyInAConnectionError(): void
+    {
+        $port = self::freePort();
+        $social = new Client(['apiKey' => 'smcp_secret_123', 'baseUrl' => "http://127.0.0.1:{$port}/api/v1", 'maxRetries' => 0]);
+        $e = self::catch(fn () => $social->me());
+        self::assertInstanceOf(ApiConnectionException::class, $e);
+        self::assertStringNotContainsString('smcp_secret_123', print_r($e, true));
+    }
+
+    public function testTrimsAKeyReadWithATrailingNewline(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['json' => ['user' => ['id' => 'u1']]]);
+        $social = new Client(['apiKey' => "smcp_test\n", 'baseUrl' => self::$api->url]);
+        self::assertSame('u1', $social->me()->user->id);
+        self::assertSame('Bearer smcp_test', self::$api->seen()[0]->header('authorization'));
+    }
+
+    public function testRejectsAKeyThatCannotGoInAHeaderWithoutRepeatingIt(): void
+    {
+        try {
+            new Client(['apiKey' => "smcp_sec\nret", 'baseUrl' => self::$api->url]);
+            self::fail('Expected an exception');
+        } catch (SocialMCPException $e) {
+            self::assertStringNotContainsString('smcp_sec', $e->getMessage());
+        }
+    }
+
+    public function testExplainsTextThatIsNotUtf8WithoutSendingIt(): void
+    {
+        $e = self::catch(fn () => $this->social->posts->create(['text' => "Caf\xE9"]));
+        self::assertStringContainsString('UTF-8', $e->getMessage());
+        self::assertSame([], self::$api->seen());
     }
 
     // Resources
@@ -424,6 +470,44 @@ final class ClientTest extends TestCase
         self::assertSame($size, \strlen($seen[1]->body));
     }
 
+    public function testSendsAFrameworkUploadByItsOriginalNameSoASmallVideoGoesThroughTheUploadLink(): void
+    {
+        // Laravel's and Symfony's UploadedFile: an SplFileInfo whose path is a temporary file with no
+        // extension; the name the user's file had comes from getClientOriginalName().
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'php');
+        file_put_contents($tmp, 'tiny video');
+        $origin = self::$api->origin;
+        self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => [
+            'id' => 'upl_4', 'mediaId' => 'med_4', 'size' => 10, 'partSize' => 10, 'parts' => 1,
+            'uploadUrl' => "{$origin}/u/upl_4", 'expiresAt' => 'z',
+        ]]);
+        self::$api->on('PUT', '/u/upl_4/parts/1', ['json' => new \stdClass()]);
+        self::$api->on('POST', '/u/upl_4/complete', ['json' => ['id' => 'med_4', 'mime' => 'video/quicktime']]);
+        try {
+            $media = $this->social->media->upload(new ClientUploadedFile($tmp, 'Holiday clip.MOV'));
+        } finally {
+            unlink($tmp);
+        }
+        self::assertSame('med_4', $media->id);
+        self::assertSame(['POST /api/v1/uploads', 'PUT /u/upl_4/parts/1', 'POST /u/upl_4/complete'], array_map(static fn ($r) => $r->line(), self::$api->seen()));
+        self::assertSame('tiny video', self::$api->seen()[1]->body);
+    }
+
+    public function testNamesAFrameworkImageUploadByItsOriginalName(): void
+    {
+        $tmp = (string) tempnam(sys_get_temp_dir(), 'php');
+        file_put_contents($tmp, "\x89PNG");
+        self::$api->on('POST', '/api/v1/media', ['status' => 201, 'json' => ['id' => 'med_5']]);
+        try {
+            $this->social->media->upload(new ClientUploadedFile($tmp, 'Screenshot 2026-12-01 at 09.00.00.png'));
+        } finally {
+            unlink($tmp);
+        }
+        $body = self::$api->seen()[0]->body;
+        self::assertStringContainsString('filename="Screenshot 2026-12-01 at 09.00.00.png"', $body);
+        self::assertStringContainsString('Content-Type: image/png', $body);
+    }
+
     public function testExplainsAFileThatIsNotThere(): void
     {
         $this->expectException(SocialMCPException::class);
@@ -465,6 +549,16 @@ final class ClientTest extends TestCase
             return $e;
         }
         self::fail('Expected an exception');
+    }
+
+    private static function freePort(): int
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertIsResource($server);
+        $name = (string) stream_socket_get_name($server, false);
+        fclose($server);
+
+        return (int) substr($name, (int) strrpos($name, ':') + 1);
     }
 
     private static function setEnv(string $name, ?string $value): void

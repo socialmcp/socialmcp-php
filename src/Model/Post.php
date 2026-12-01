@@ -21,7 +21,7 @@ class Post extends Model
     /** Set when this post was split off another one because its accounts' posting slots differ. */
     public readonly ?string $splitFrom;
     public readonly ?string $publishedAt;
-    /** `mcp`, `api`, `cli` or `dashboard` */
+    /** `api`, `cli`, `n8n`, `make`, `mcp` or `dashboard` */
     public readonly string $createdVia;
     public readonly ?string $createdByAgent;
     public readonly bool $needsApproval;

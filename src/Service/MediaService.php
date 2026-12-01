@@ -120,6 +120,12 @@ final class MediaService extends AbstractService
     private static function open(mixed $file, ?string $filename): array
     {
         if ($file instanceof \SplFileInfo) {
+            // Laravel's and Symfony's UploadedFile sit at a temporary path with no extension: name them
+            // as the user's file was named, so a video is sent as a video.
+            if ($filename === null && method_exists($file, 'getClientOriginalName')) {
+                $original = $file->getClientOriginalName();
+                $filename = \is_string($original) && $original !== '' ? $original : null;
+            }
             $file = $file->getPathname();
         }
         if (\is_string($file)) {
