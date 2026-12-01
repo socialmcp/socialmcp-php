@@ -27,6 +27,9 @@ final class MediaService extends AbstractService
         'mov' => 'video/quicktime',
     ];
 
+    /** Types that say nothing about the file. */
+    private const GENERIC_TYPES = ['', 'application/octet-stream', 'binary/octet-stream'];
+
     /**
      * Add an image or video from a public https link (Dropbox and Google Drive share links work too).
      *
@@ -57,7 +60,7 @@ final class MediaService extends AbstractService
      *     timeout?: float|int,
      *     maxRetries?: int,
      * } $options `alt`: what the image or video shows, for people who can't see it; `filename` (default:
-     *           the file's name) and `contentType` (default: from the file name)
+     *           the file's name) and `contentType` (default, or when generic like application/octet-stream: from the file name)
      */
     public function upload(mixed $file, array $options = []): Media
     {
@@ -77,7 +80,12 @@ final class MediaService extends AbstractService
                 $stream = $spool;
                 $size = (int) $spool->getSize();
             }
-            $type = $options['contentType'] ?? self::typeFor($name);
+            // A generic type says nothing (browsers send application/octet-stream for .mov often
+            // enough): then the file name decides, so a video is sent as a video.
+            $type = trim($options['contentType'] ?? '');
+            if (\in_array(strtolower($type), self::GENERIC_TYPES, true)) {
+                $type = self::typeFor($name);
+            }
 
             if (!str_starts_with($type, 'video/') && $size <= self::IMAGE_LIMIT) {
                 $fields = [['name' => 'file', 'contents' => $stream, 'filename' => $name]];

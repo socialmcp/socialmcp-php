@@ -93,6 +93,26 @@ final class ClientTest extends TestCase
         self::assertStringNotContainsString('smcp_secret_123', $dump);
     }
 
+    public function testNoDumpOfTheClientCanShowTheApiKeyYetItStillSendsIt(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['json' => ['user' => ['id' => 'u1']]]);
+        $social = new Client(['apiKey' => 'smcp_secret_123', 'baseUrl' => self::$api->url]);
+        $dumps = [
+            // @: var_export warns about the client's circular references (its services point back to it).
+            @var_export($social, true),
+            @var_export($social->posts, true),
+            print_r((array) $social, true),
+            (string) json_encode($social),
+            (string) json_encode((array) $social),
+        ];
+        foreach ($dumps as $dump) {
+            self::assertStringNotContainsString('smcp_secret_123', $dump);
+        }
+        $copy = clone $social;
+        self::assertSame('u1', $copy->me()->user->id);
+        self::assertSame('Bearer smcp_secret_123', self::$api->seen()[0]->header('authorization'));
+    }
+
     public function testNeverPutsTheApiKeyInAConnectionError(): void
     {
         $port = self::freePort();
@@ -117,6 +137,7 @@ final class ClientTest extends TestCase
             self::fail('Expected an exception');
         } catch (SocialMCPException $e) {
             self::assertStringNotContainsString('smcp_sec', $e->getMessage());
+            self::assertStringNotContainsString('smcp_sec', print_r($e, true));
         }
     }
 
@@ -504,6 +525,28 @@ final class ClientTest extends TestCase
         self::assertSame('med_4', $media->id);
         self::assertSame(['POST /api/v1/uploads', 'PUT /u/upl_4/parts/1', 'POST /u/upl_4/complete'], array_map(static fn ($r) => $r->line(), self::$api->seen()));
         self::assertSame('tiny video', self::$api->seen()[1]->body);
+    }
+
+    public function testSendsASmallVideoWithAGenericContentTypeThroughTheUploadLink(): void
+    {
+        // A browser's application/octet-stream (from getClientMimeType(), say) says nothing: the name decides.
+        $origin = self::$api->origin;
+        self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => [
+            'id' => 'upl_6', 'mediaId' => 'med_6', 'size' => 4, 'partSize' => 10, 'parts' => 1,
+            'uploadUrl' => "{$origin}/u/upl_6", 'expiresAt' => 'z',
+        ]]);
+        self::$api->on('PUT', '/u/upl_6/parts/1', ['json' => new \stdClass()]);
+        self::$api->on('POST', '/u/upl_6/complete', ['json' => ['id' => 'med_6', 'mime' => 'video/quicktime']]);
+        $media = $this->social->media->upload(Utils::streamFor('moov'), ['filename' => 'clip.MOV', 'contentType' => 'application/octet-stream']);
+        self::assertSame('med_6', $media->id);
+        self::assertSame('POST /api/v1/uploads', self::$api->seen()[0]->line());
+    }
+
+    public function testKeepsASpecificContentTypeItIsGiven(): void
+    {
+        self::$api->on('POST', '/api/v1/media', ['status' => 201, 'json' => ['id' => 'med_7']]);
+        $this->social->media->upload(Utils::streamFor('GIF8'), ['filename' => 'anim.bin', 'contentType' => 'image/gif']);
+        self::assertStringContainsString('Content-Type: image/gif', self::$api->seen()[0]->body);
     }
 
     public function testNamesAFrameworkImageUploadByItsOriginalName(): void

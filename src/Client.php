@@ -59,7 +59,8 @@ final class Client
     public readonly MediaService $media;
     public readonly UploadService $uploads;
 
-    private readonly string $apiKey;
+    /** Not a string property: see {@see Secret}. */
+    private readonly Secret $apiKey;
     private readonly ClientInterface $http;
     /** @var array<string, string> */
     private readonly array $defaultHeaders;
@@ -79,6 +80,9 @@ final class Client
     public function __construct(array $options = [])
     {
         $apiKey = trim($options['apiKey'] ?? self::env('SOCIALMCP_API_KEY') ?? '');
+        // A stack trace shows arguments as they are now: drop the key from $options so an exception
+        // thrown below never carries it.
+        unset($options['apiKey']);
         if ($apiKey === '') {
             throw new SocialMCPException(
                 "No API key. Pass ['apiKey' => ...] or set the SOCIALMCP_API_KEY environment variable. Create a key at ".self::KEYS_URL,
@@ -88,7 +92,7 @@ final class Client
             // Never repeat the key: this message can end up in logs.
             throw new SocialMCPException('The API key has characters an API key never has (spaces, line breaks or non-ASCII). Copy it again from '.self::KEYS_URL);
         }
-        $this->apiKey = $apiKey;
+        $this->apiKey = new Secret($apiKey);
         $this->baseUrl = rtrim($options['baseUrl'] ?? self::env('SOCIALMCP_BASE_URL') ?? self::DEFAULT_BASE_URL, '/');
         $this->timeout = (float) ($options['timeout'] ?? 60);
         $this->maxRetries = $options['maxRetries'] ?? 2;
@@ -180,7 +184,7 @@ final class Client
                 'User-Agent' => 'socialmcp-php/'.self::VERSION,
                 'X-SocialMCP-Client' => 'php/'.self::VERSION,
             ] + $this->defaultHeaders + $sent;
-            $sent['Authorization'] = 'Bearer '.$this->apiKey;
+            $sent['Authorization'] = 'Bearer '.$this->apiKey->reveal();
         }
 
         for ($attempt = 0; ; ++$attempt) {
