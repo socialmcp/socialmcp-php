@@ -1,0 +1,480 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SocialMCP\Tests;
+
+use GuzzleHttp\Psr7\Utils;
+use PHPUnit\Framework\TestCase;
+use SocialMCP\Client;
+use SocialMCP\Exception\ApiConnectionException;
+use SocialMCP\Exception\ApiException;
+use SocialMCP\Exception\ApiTimeoutException;
+use SocialMCP\Exception\AuthenticationException;
+use SocialMCP\Exception\ConflictException;
+use SocialMCP\Exception\InternalServerException;
+use SocialMCP\Exception\NotFoundException;
+use SocialMCP\Exception\RateLimitException;
+use SocialMCP\Exception\SocialMCPException;
+use SocialMCP\Exception\UnprocessableEntityException;
+use SocialMCP\Model\CreatedPost;
+use SocialMCP\Model\Post;
+use SocialMCP\Tests\Support\FakeApi;
+
+/**
+ * Runs the real client against a real HTTP server (tests/Support/fake-api.php); only the API is fake.
+ */
+final class ClientTest extends TestCase
+{
+    private static FakeApi $api;
+    private Client $social;
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$api = new FakeApi();
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        self::$api->stop();
+    }
+
+    protected function setUp(): void
+    {
+        self::$api->reset();
+        $this->social = new Client(['apiKey' => 'smcp_test', 'baseUrl' => self::$api->url, 'maxRetries' => 2]);
+    }
+
+    // Client
+
+    public function testSendsTheApiKeyAndClientHeaders(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['json' => ['user' => ['id' => 'u1']]]);
+        $me = $this->social->me();
+        self::assertSame('u1', $me->user->id);
+        $h = self::$api->seen()[0];
+        self::assertSame('Bearer smcp_test', $h->header('authorization'));
+        self::assertSame('socialmcp-php/'.Client::VERSION, $h->header('user-agent'));
+        self::assertSame('php/'.Client::VERSION, $h->header('x-socialmcp-client'));
+        self::assertSame('application/json', $h->header('accept'));
+    }
+
+    public function testReadsTheKeyAndBaseUrlFromTheEnvironment(): void
+    {
+        self::setEnv('SOCIALMCP_API_KEY', 'smcp_env');
+        self::setEnv('SOCIALMCP_BASE_URL', self::$api->url);
+        try {
+            self::$api->on('GET', '/api/v1/settings', ['json' => ['timezone' => 'UTC']]);
+            self::assertSame('UTC', (new Client())->settings->get()->timezone);
+            self::assertSame('Bearer smcp_env', self::$api->seen()[0]->header('authorization'));
+        } finally {
+            self::setEnv('SOCIALMCP_API_KEY', null);
+            self::setEnv('SOCIALMCP_BASE_URL', null);
+        }
+    }
+
+    public function testExplainsAMissingApiKey(): void
+    {
+        self::setEnv('SOCIALMCP_API_KEY', null);
+        $this->expectException(SocialMCPException::class);
+        $this->expectExceptionMessageMatches('/SOCIALMCP_API_KEY.*section=developers/');
+        new Client();
+    }
+
+    // Resources
+
+    public function testCallsEveryEndpointWithTheRightMethodPathQueryAndBody(): void
+    {
+        $api = self::$api;
+        $api->on('GET', '/api/v1/networks', ['json' => ['networks' => [['id' => 'x', 'characterLimit' => 280]]]]);
+        $api->on('PATCH', '/api/v1/settings', ['json' => ['timezone' => 'Europe/Paris']]);
+        $api->on('GET', '/api/v1/accounts', ['json' => ['accounts' => [['id' => 'acc_1', 'postingTimes' => null]]]]);
+        $api->on('PATCH', '/api/v1/accounts/acc_1', ['json' => ['id' => 'acc_1']]);
+        $api->on('POST', '/api/v1/accounts/connect', ['json' => ['url' => 'https://c', 'expiresAt' => 'z']]);
+        $api->on('PUT', '/api/v1/posting-times', ['json' => ['accounts' => [], 'moved' => 1, 'kept' => 0]]);
+        $api->on('GET', '/api/v1/posting-times/open', ['json' => ['open' => [['at' => 'a', 'accountIds' => []]]]]);
+        $api->on('GET', '/api/v1/posting-times/next', ['json' => ['next' => [['at' => 'b', 'accountIds' => ['acc_1']]]]]);
+        $api->on('POST', '/api/v1/login-links', ['json' => ['url' => 'https://l', 'expiresAt' => 'z']]);
+        $api->on('GET', '/api/v1/posts/pst_1', ['json' => self::post()]);
+        $api->on('PATCH', '/api/v1/posts/pst_1', ['json' => self::post()]);
+        $api->on('DELETE', '/api/v1/posts/pst_1', ['json' => ['deleted' => true, 'deletedFrom' => [], 'stillLive' => []]]);
+        $api->on('POST', '/api/v1/posts/pst_1/cancel', ['json' => self::post(['status' => 'canceled'])]);
+        $api->on('POST', '/api/v1/posts/pst_1/retry', ['json' => self::post()]);
+        $api->on('POST', '/api/v1/media', ['status' => 201, 'json' => ['id' => 'med_1']]);
+        $api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => ['id' => 'upl_1', 'parts' => 1]]);
+
+        $s = $this->social;
+        $networks = $s->networks->list();
+        self::assertCount(1, $networks);
+        self::assertSame(280, $networks[0]->characterLimit);
+        self::assertSame('Europe/Paris', $s->settings->update(['timezone' => 'Europe/Paris'])->timezone);
+        $accounts = $s->accounts->list();
+        self::assertSame('acc_1', $accounts[0]->id);
+        self::assertNull($accounts[0]->postingTimes);
+        $s->accounts->update('acc_1', ['xLongPosts' => 'on']);
+        self::assertSame('https://c', $s->accounts->connect('linkedin')->url);
+        self::assertSame(1, $s->postingTimes->set(['times' => [['time' => '09:00', 'days' => ['mon']]]])->moved);
+        self::assertCount(1, $s->postingTimes->open([
+            'from' => new \DateTimeImmutable('2030-01-01 01:00:00', new \DateTimeZone('Europe/Paris')),
+            'to' => '2030-01-08T00:00:00Z',
+        ]));
+        $next = $s->postingTimes->next(['accounts' => ['acc_1', 'acc_2'], 'units' => 3]);
+        self::assertSame(['acc_1'], $next[0]->accountIds);
+        $s->loginLinks->create(['path' => '/app/settings']);
+        self::assertSame('pst_1', $s->posts->get('pst_1')->id);
+        $s->posts->update('pst_1', ['text' => 'new', 'scheduledAt' => new \DateTimeImmutable('2030-02-01T10:00:00Z')]);
+        self::assertTrue($s->posts->delete('pst_1', ['fromNetworks' => true])->deleted);
+        self::assertSame('canceled', $s->posts->cancel('pst_1')->status);
+        $s->posts->retry('pst_1');
+        $s->media->create(['url' => 'https://example.com/a.png', 'alt' => 'A cat']);
+        self::assertSame('upl_1', $s->uploads->create(['size' => 10])->id);
+
+        $seen = $api->seen();
+        self::assertSame([
+            'GET /api/v1/networks',
+            'PATCH /api/v1/settings',
+            'GET /api/v1/accounts',
+            'PATCH /api/v1/accounts/acc_1',
+            'POST /api/v1/accounts/connect',
+            'PUT /api/v1/posting-times',
+            'GET /api/v1/posting-times/open?from=2030-01-01T00%3A00%3A00.000Z&to=2030-01-08T00%3A00%3A00Z',
+            'GET /api/v1/posting-times/next?accounts=acc_1%2Cacc_2&units=3',
+            'POST /api/v1/login-links',
+            'GET /api/v1/posts/pst_1',
+            'PATCH /api/v1/posts/pst_1',
+            'DELETE /api/v1/posts/pst_1?fromNetworks=true',
+            'POST /api/v1/posts/pst_1/cancel',
+            'POST /api/v1/posts/pst_1/retry',
+            'POST /api/v1/media',
+            'POST /api/v1/uploads',
+        ], array_map(static fn ($r) => $r->line(), $seen));
+        self::assertSame(['timezone' => 'Europe/Paris'], $seen[1]->json());
+        self::assertSame(['xLongPosts' => 'on'], $seen[3]->json());
+        self::assertSame(['network' => 'linkedin'], $seen[4]->json());
+        self::assertSame(['times' => [['time' => '09:00', 'days' => ['mon']]]], $seen[5]->json());
+        self::assertSame(['path' => '/app/settings'], $seen[8]->json());
+        self::assertSame(['text' => 'new', 'scheduledAt' => '2030-02-01T10:00:00.000Z'], $seen[10]->json());
+        self::assertSame(['url' => 'https://example.com/a.png', 'alt' => 'A cat'], $seen[14]->json());
+        self::assertSame(['size' => 10], $seen[15]->json());
+        self::assertSame('application/json', $seen[1]->header('content-type'));
+    }
+
+    public function testCreatesAPostWithAGeneratedIdempotencyKeyAndIsoDates(): void
+    {
+        self::$api->on('POST', '/api/v1/posts', ['status' => 201, 'json' => self::post()]);
+        $post = $this->social->posts->create([
+            'text' => 'Shipped',
+            'networks' => ['x'],
+            'scheduledAt' => new \DateTime('2030-01-01 10:00:00', new \DateTimeZone('Europe/Berlin')),
+        ]);
+        self::assertInstanceOf(CreatedPost::class, $post);
+        $body = self::$api->seen()[0]->json();
+        self::assertSame('Shipped', $body['text']);
+        self::assertSame(['x'], $body['networks']);
+        self::assertSame('2030-01-01T09:00:00.000Z', $body['scheduledAt']);
+        self::assertIsString($body['idempotencyKey']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $body['idempotencyKey']);
+    }
+
+    public function testKeepsAGivenIdempotencyKeyAndPassesPostingTimeNext(): void
+    {
+        self::$api->on('POST', '/api/v1/posts', ['status' => 201, 'json' => self::post()]);
+        $this->social->posts->create(['text' => 'Hi', 'postingTime' => 'next', 'idempotencyKey' => 'mine']);
+        self::assertSame(['text' => 'Hi', 'postingTime' => 'next', 'idempotencyKey' => 'mine'], self::$api->seen()[0]->json());
+    }
+
+    public function testParsesResponsesIntoTypedObjectsAndKeepsUnknownFields(): void
+    {
+        self::$api->on('POST', '/api/v1/posts', ['status' => 201, 'json' => self::post([
+            'parts' => [['text' => 'hello', 'mediaIds' => ['med_1']]],
+            'targets' => [['id' => 'tgt_1', 'network' => 'x', 'status' => 'pending', 'url' => null, 'error' => null, 'brandNew' => 1]],
+            'alsoCreated' => [self::post(['id' => 'pst_2'])],
+            'futureField' => ['nested' => true],
+        ])]);
+        $post = $this->social->posts->create(['text' => 'hello']);
+        self::assertSame(['med_1'], $post->parts[0]->mediaIds);
+        self::assertSame('x', $post->targets[0]->network);
+        self::assertNull($post->targets[0]->url);
+        self::assertSame(1, $post->targets[0]['brandNew']);
+        self::assertSame('pst_2', $post->alsoCreated[0]->id);
+        self::assertSame(['nested' => true], $post['futureField']);
+        self::assertTrue(isset($post['futureField']));
+        self::assertSame(['nested' => true], $post->toArray()['futureField']);
+        $encoded = json_decode((string) json_encode($post), true);
+        self::assertIsArray($encoded);
+        self::assertSame('pst_1', $encoded['id']);
+    }
+
+    public function testListsOnePageWithFiltersAndListAllFollowsNextCursor(): void
+    {
+        self::$api->on('GET', '/api/v1/posts', ['query' => ['cursor' => null], 'json' => ['posts' => [self::post(['id' => 'a']), self::post(['id' => 'b'])], 'nextCursor' => 'c2']]);
+        self::$api->on('GET', '/api/v1/posts', ['query' => ['cursor' => 'c2'], 'json' => ['posts' => [self::post(['id' => 'c'])], 'nextCursor' => null]]);
+
+        $page = $this->social->posts->list(['status' => 'scheduled', 'limit' => 2]);
+        self::assertSame('c2', $page->nextCursor);
+        self::assertCount(2, $page->posts);
+
+        $ids = [];
+        foreach ($this->social->posts->listAll(['status' => ['failed', 'missed'], 'limit' => 2]) as $post) {
+            self::assertInstanceOf(Post::class, $post);
+            $ids[] = $post->id;
+        }
+        self::assertSame(['a', 'b', 'c'], $ids);
+        self::assertSame(
+            ['status=scheduled&limit=2', 'status=failed%2Cmissed&limit=2', 'status=failed%2Cmissed&limit=2&cursor=c2'],
+            array_map(static fn ($r) => $r->query, self::$api->seen()),
+        );
+        self::assertSame(['a', 'b', 'c'], array_map(
+            static fn (Post $p) => $p->id,
+            iterator_to_array($this->social->posts->listAll(), false),
+        ));
+    }
+
+    // Errors
+
+    public function testTurnsErrorBodiesIntoTypedExceptionsWithCodeMessageAndDetails(): void
+    {
+        self::$api->on('POST', '/api/v1/posts', ['status' => 422, 'json' => ['error' => [
+            'code' => 'too_long',
+            'message' => 'Too long for X (312/280).',
+            'details' => ['network' => 'x', 'length' => 312],
+        ]]]);
+        try {
+            $this->social->posts->create(['text' => str_repeat('x', 312)]);
+            self::fail('Expected an exception');
+        } catch (UnprocessableEntityException $e) {
+            self::assertInstanceOf(ApiException::class, $e);
+            self::assertInstanceOf(SocialMCPException::class, $e);
+            self::assertSame(422, $e->status);
+            self::assertSame(422, $e->getCode());
+            self::assertSame('too_long', $e->errorCode);
+            self::assertSame('too_long', $e->getErrorCode());
+            self::assertSame('Too long for X (312/280).', $e->getMessage());
+            self::assertSame(['network' => 'x', 'length' => 312], $e->details);
+            self::assertSame('application/json', $e->getHeader('Content-Type'));
+        }
+        self::assertCount(1, self::$api->seen());
+    }
+
+    public function testMapsStatusesToClassesAndCopesWithABodyThatIsNotJson(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['status' => 401, 'json' => ['error' => ['code' => 'invalid_api_key', 'message' => 'Bad key']]]);
+        self::$api->on('GET', '/api/v1/posts/nope', ['status' => 404, 'raw' => 'Not here']);
+        self::$api->on('POST', '/api/v1/posts/pst_1/cancel', ['status' => 409, 'json' => ['error' => ['code' => 'already_published', 'message' => 'Too late']]]);
+        self::$api->on('GET', '/api/v1/settings', ['status' => 418, 'json' => ['error' => ['code' => 'teapot', 'message' => 'Short and stout']]]);
+
+        $e = self::catch(fn () => $this->social->me());
+        self::assertInstanceOf(AuthenticationException::class, $e);
+        $e = self::catch(fn () => $this->social->posts->get('nope'));
+        self::assertInstanceOf(NotFoundException::class, $e);
+        self::assertSame('unknown', $e->errorCode);
+        self::assertSame('Not here', $e->getMessage());
+        self::assertInstanceOf(ConflictException::class, self::catch(fn () => $this->social->posts->cancel('pst_1')));
+        $e = self::catch(fn () => $this->social->settings->get());
+        self::assertInstanceOf(ApiException::class, $e);
+        self::assertSame(ApiException::class, $e::class);
+        self::assertSame('teapot', $e->errorCode);
+    }
+
+    // Retries
+
+    public function testRetries503AndHonoursRetryAfterSendingTheSameIdempotencyKey(): void
+    {
+        self::$api->on('POST', '/api/v1/posts', ['status' => 503, 'json' => ['error' => ['code' => 'busy', 'message' => 'Busy']], 'headers' => ['Retry-After' => '0']], 1);
+        self::$api->on('POST', '/api/v1/posts', ['status' => 201, 'json' => self::post()]);
+        $started = microtime(true);
+        $this->social->posts->create(['text' => 'Hi']);
+        self::assertLessThan(0.4, microtime(true) - $started);
+        $seen = self::$api->seen();
+        self::assertCount(2, $seen);
+        self::assertSame($seen[0]->json()['idempotencyKey'], $seen[1]->json()['idempotencyKey']);
+    }
+
+    public function testWaitsAsLongAsRetryAfterSays(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['status' => 503, 'headers' => ['Retry-After' => '1']], 1);
+        self::$api->on('GET', '/api/v1/me', ['json' => ['user' => ['id' => 'u1']]]);
+        $started = microtime(true);
+        $this->social->me();
+        self::assertGreaterThanOrEqual(0.95, microtime(true) - $started);
+    }
+
+    public function testGivesUpAfterMaxRetriesWithTheLastError(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['status' => 500, 'json' => ['error' => ['code' => 'internal', 'message' => 'Oops']], 'headers' => ['Retry-After' => '0']]);
+        self::assertInstanceOf(InternalServerException::class, self::catch(fn () => $this->social->me()));
+        self::assertCount(3, self::$api->seen());
+    }
+
+    public function testNeverRetries429Or422(): void
+    {
+        self::$api->on('POST', '/api/v1/posts', ['status' => 429, 'json' => ['error' => ['code' => 'daily_limit', 'message' => 'Limit']]], 1);
+        self::$api->on('POST', '/api/v1/posts', ['status' => 422, 'json' => ['error' => ['code' => 'too_long', 'message' => 'Long']]], 1);
+        self::assertInstanceOf(RateLimitException::class, self::catch(fn () => $this->social->posts->create(['text' => 'Hi'])));
+        self::assertInstanceOf(UnprocessableEntityException::class, self::catch(fn () => $this->social->posts->create(['text' => 'Hi'])));
+        self::assertCount(2, self::$api->seen());
+    }
+
+    public function testRetriesADroppedConnectionThenReportsIt(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['action' => 'drop']);
+        $e = self::catch(fn () => $this->social->me(['maxRetries' => 1]));
+        self::assertInstanceOf(ApiConnectionException::class, $e);
+        self::assertNotInstanceOf(ApiTimeoutException::class, $e);
+        self::assertCount(2, self::$api->seen());
+    }
+
+    public function testRecoversFromADroppedConnection(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['action' => 'drop'], 1);
+        self::$api->on('GET', '/api/v1/me', ['json' => ['user' => ['id' => 'u1']]]);
+        self::assertSame('u1', $this->social->me()->user->id);
+        self::assertCount(2, self::$api->seen());
+    }
+
+    public function testTimesOut(): void
+    {
+        self::$api->on('GET', '/api/v1/me', ['action' => 'hang']);
+        $started = microtime(true);
+        $e = self::catch(fn () => $this->social->me(['timeout' => 0.2, 'maxRetries' => 0]));
+        self::assertInstanceOf(ApiTimeoutException::class, $e);
+        self::assertLessThan(2, microtime(true) - $started);
+    }
+
+    // media->upload
+
+    public function testSendsAnImageAsMultipartWithAltText(): void
+    {
+        self::$api->on('POST', '/api/v1/media', ['status' => 201, 'json' => ['id' => 'med_img', 'mime' => 'image/png', 'size' => 4, 'alt' => 'Logo']]);
+        $file = sys_get_temp_dir().'/logo-'.bin2hex(random_bytes(4)).'.png';
+        file_put_contents($file, "\x89PNG");
+        try {
+            $media = $this->social->media->upload($file, ['alt' => 'Logo']);
+        } finally {
+            unlink($file);
+        }
+        self::assertSame('med_img', $media->id);
+        self::assertSame('Logo', $media->alt);
+        $s = self::$api->seen()[0];
+        self::assertSame('Bearer smcp_test', $s->header('authorization'));
+        self::assertMatchesRegularExpression('/^multipart\/form-data; boundary=/', (string) $s->header('content-type'));
+        self::assertStringContainsString('name="file"; filename="'.basename($file).'"', $s->body);
+        self::assertStringContainsString('Content-Type: image/png', $s->body);
+        self::assertStringContainsString("\x89PNG", $s->body);
+        self::assertStringContainsString('name="alt"', $s->body);
+        self::assertStringContainsString('Logo', $s->body);
+    }
+
+    public function testSendsAVideoInPartsToTheUploadLinkWithoutTheApiKeyThenCompletes(): void
+    {
+        $size = 25;
+        $origin = self::$api->origin;
+        self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => [
+            'id' => 'upl_1', 'mediaId' => 'med_vid', 'size' => $size, 'partSize' => 10, 'parts' => 3,
+            'uploadUrl' => "{$origin}/u/upl_1", 'expiresAt' => 'z',
+        ]]);
+        self::$api->on('PUT', '/u/upl_1/parts/2', ['status' => 503, 'json' => ['error' => ['code' => 'busy', 'message' => 'Busy']], 'headers' => ['Retry-After' => '0']], 1);
+        self::$api->on('PUT', '#^/u/upl_1/parts/\d$#', ['json' => ['ok' => true]]);
+        self::$api->on('POST', '/u/upl_1/complete', ['json' => ['id' => 'med_vid', 'mime' => 'video/mp4', 'size' => $size, 'alt' => 'Demo', 'durationSeconds' => 30.5]]);
+
+        $bytes = implode('', array_map('chr', range(0, $size - 1)));
+        $stream = fopen('php://memory', 'w+b');
+        self::assertIsResource($stream);
+        fwrite($stream, $bytes);
+        rewind($stream);
+        $media = $this->social->media->upload($stream, ['filename' => 'demo.mp4', 'alt' => 'Demo']);
+        self::assertSame('med_vid', $media->id);
+        self::assertSame(30.5, $media->durationSeconds);
+        self::assertTrue(\is_resource($stream), 'a stream the caller opened stays open');
+
+        $seen = self::$api->seen();
+        self::assertSame(['size' => $size, 'alt' => 'Demo'], $seen[0]->json());
+        self::assertSame('Bearer smcp_test', $seen[0]->header('authorization'));
+        $parts = array_values(array_filter($seen, static fn ($s) => $s->method === 'PUT'));
+        self::assertSame(['/u/upl_1/parts/1', '/u/upl_1/parts/2', '/u/upl_1/parts/2', '/u/upl_1/parts/3'], array_map(static fn ($p) => $p->path, $parts));
+        foreach ($parts as $p) {
+            self::assertNull($p->header('authorization'));
+            self::assertNull($p->header('x-socialmcp-client'));
+            self::assertSame('application/octet-stream', $p->header('content-type'));
+        }
+        self::assertSame(substr($bytes, 0, 10), $parts[0]->body);
+        self::assertSame(substr($bytes, 10, 10), $parts[1]->body);
+        self::assertSame(substr($bytes, 10, 10), $parts[2]->body, 'a failed part is sent again in full');
+        self::assertSame(substr($bytes, 20, 5), $parts[3]->body);
+        $complete = $seen[\count($seen) - 1];
+        self::assertSame('POST /u/upl_1/complete', $complete->line());
+        self::assertNull($complete->header('authorization'));
+    }
+
+    public function testSendsAnImageOver5MbThroughTheUploadLink(): void
+    {
+        $origin = self::$api->origin;
+        $size = 5 * 1024 * 1024 + 1;
+        self::$api->on('POST', '/api/v1/uploads', ['status' => 201, 'json' => [
+            'id' => 'upl_2', 'mediaId' => 'med_big', 'size' => $size, 'partSize' => 8 * 1024 * 1024, 'parts' => 1,
+            'uploadUrl' => "{$origin}/u/upl_2", 'expiresAt' => 'z',
+        ]]);
+        self::$api->on('PUT', '/u/upl_2/parts/1', ['json' => new \stdClass()]);
+        self::$api->on('POST', '/u/upl_2/complete', ['json' => ['id' => 'med_big', 'mime' => 'image/png', 'size' => $size, 'alt' => null]]);
+
+        $media = $this->social->media->upload(Utils::streamFor(str_repeat("\0", $size)), ['filename' => 'big.png']);
+        self::assertSame('med_big', $media->id);
+        $seen = self::$api->seen();
+        self::assertSame(['size' => $size], $seen[0]->json());
+        self::assertSame($size, \strlen($seen[1]->body));
+    }
+
+    public function testExplainsAFileThatIsNotThere(): void
+    {
+        $this->expectException(SocialMCPException::class);
+        $this->expectExceptionMessage("Can't read a file at /no/such/file.png");
+        $this->social->media->upload('/no/such/file.png');
+    }
+
+    /**
+     * @param array<string, mixed> $over
+     *
+     * @return array<string, mixed>
+     */
+    private static function post(array $over = []): array
+    {
+        return $over + [
+            'id' => 'pst_1',
+            'status' => 'scheduled',
+            'kind' => 'post',
+            'parts' => [['text' => 'hello']],
+            'scheduledAt' => '2030-01-01T09:00:00.000Z',
+            'slotAt' => null,
+            'splitFrom' => null,
+            'publishedAt' => null,
+            'createdVia' => 'api',
+            'createdByAgent' => null,
+            'needsApproval' => false,
+            'targets' => [],
+        ];
+    }
+
+    /**
+     * @param callable(): mixed $fn
+     */
+    private static function catch(callable $fn): SocialMCPException
+    {
+        try {
+            $fn();
+        } catch (SocialMCPException $e) {
+            return $e;
+        }
+        self::fail('Expected an exception');
+    }
+
+    private static function setEnv(string $name, ?string $value): void
+    {
+        if ($value === null) {
+            putenv($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+        } else {
+            putenv("{$name}={$value}");
+            $_ENV[$name] = $value;
+        }
+    }
+}

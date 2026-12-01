@@ -1,0 +1,8 @@
+parameters:
+    level: max
+    paths:
+        - src
+        - tests
+    excludePaths:
+        # A standalone script run as its own process (the fake API server).
+        - tests/Support/fake-api.php
