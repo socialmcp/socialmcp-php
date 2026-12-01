@@ -229,6 +229,19 @@ final class ClientTest extends TestCase
         self::assertSame(['text' => 'Hi', 'postingTime' => 'next', 'idempotencyKey' => 'mine'], self::$api->seen()[0]->json());
     }
 
+    public function testSendsAnEmptyAccountListAsIsSoItNeverMeansEveryAccount(): void
+    {
+        // Leaving accounts out means "default networks" / "every connected account": an empty list
+        // must reach the API as [] (which it refuses), never be dropped.
+        self::$api->on('POST', '/api/v1/posts', ['status' => 422, 'json' => ['error' => ['code' => 'invalid_request', 'message' => 'accounts']]]);
+        self::$api->on('PUT', '/api/v1/posting-times', ['status' => 422, 'json' => ['error' => ['code' => 'invalid_request', 'message' => 'accounts']]]);
+        self::catch(fn () => $this->social->posts->create(['text' => 'Hi', 'accounts' => [], 'networks' => [], 'idempotencyKey' => 'k']));
+        self::catch(fn () => $this->social->postingTimes->set(['times' => [], 'accounts' => []]));
+        $seen = self::$api->seen();
+        self::assertSame('{"text":"Hi","accounts":[],"networks":[],"idempotencyKey":"k"}', $seen[0]->body);
+        self::assertSame('{"times":[],"accounts":[]}', $seen[1]->body);
+    }
+
     public function testParsesResponsesIntoTypedObjectsAndKeepsUnknownFields(): void
     {
         self::$api->on('POST', '/api/v1/posts', ['status' => 201, 'json' => self::post([
