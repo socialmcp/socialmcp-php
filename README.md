@@ -97,6 +97,22 @@ $fromLink = $social->media->create(['url' => 'https://example.com/launch.mp4']);
 
 `media->upload()` takes a file path, an `SplFileInfo`, an open stream from `fopen()`, or a PSR-7 stream. For bytes already in memory, use `GuzzleHttp\Psr7\Utils::streamFor($bytes)` and pass a `filename`. Videos go up in parts, read from disk one part at a time.
 
+### An X Article
+
+A long-form post with a title, written in Markdown: headings, bold, lists, quotes, code blocks, tables and images. Articles go to X only, on accounts with X Premium.
+
+```php
+$cover = $social->media->upload('cover.png');
+
+$social->posts->create([
+    'article' => ['title' => 'How we cut our build time in half', 'cover' => $cover->id], // cover is optional
+    'text' => "## The problem\n\nOur CI took **22 minutes**.\n\n- Cache the dependencies\n- Split the test suite",
+    'networks' => ['x'],
+]);
+```
+
+To put an uploaded image in the body, give it a line of its own: `![What it shows]({$image->id} "Caption")`. `accounts->list()` says which X accounts can publish Articles (`$account->x['allowsArticles']`).
+
 ### A different version for each network
 
 ```php
@@ -141,7 +157,7 @@ $social->posts->delete($post->id, ['fromNetworks' => true]); // also removes it 
 
 ```php
 $accounts = $social->accounts->list();
-$networks = $social->networks->list(); // character limits, threads, images per post
+$networks = $social->networks->list(); // character limits, threads, images per post, documents, articles
 $me = $social->me(); // you, your plan and what you've used this month
 $social->settings->update(['timezone' => 'Europe/Berlin']);
 

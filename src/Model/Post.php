@@ -10,7 +10,7 @@ class Post extends Model
     public readonly string $id;
     /** `scheduled`, `publishing`, `published`, `partial`, `failed`, `missed` or `canceled` */
     public readonly string $status;
-    /** `post` or `thread` */
+    /** `post`, `thread` or `article` */
     public readonly string $kind;
     /** @var list<Part> */
     public readonly array $parts;

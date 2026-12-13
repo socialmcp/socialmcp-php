@@ -17,6 +17,7 @@ use SocialMCP\Exception\NotFoundException;
 use SocialMCP\Exception\RateLimitException;
 use SocialMCP\Exception\SocialMCPException;
 use SocialMCP\Exception\UnprocessableEntityException;
+use SocialMCP\Model\Article;
 use SocialMCP\Model\CreatedPost;
 use SocialMCP\Model\Post;
 use SocialMCP\Tests\Support\ClientUploadedFile;
@@ -265,6 +266,72 @@ final class ClientTest extends TestCase
         self::$api->on('POST', '/api/v1/posts', ['status' => 201, 'json' => self::post()]);
         $this->social->posts->create(['text' => 'Hi', 'postingTime' => 'next', 'idempotencyKey' => 'mine']);
         self::assertSame(['text' => 'Hi', 'postingTime' => 'next', 'idempotencyKey' => 'mine'], self::$api->seen()[0]->json());
+    }
+
+    public function testPublishesAnXArticleTheTitleAndCoverGoBesideTheMarkdownTextAndOnThePartWhenEditing(): void
+    {
+        $article = ['text' => "# Why\n\nIt was **slow**.", 'article' => ['title' => 'How we cut our build time in half', 'cover' => 'med_cover']];
+        self::$api->on('POST', '/api/v1/posts', ['status' => 201, 'json' => self::post([
+            'kind' => 'article',
+            'parts' => [$article + ['mediaIds' => ['med_cover']]],
+            'targets' => [['id' => 'tgt_1', 'network' => 'x', 'status' => 'pending', 'parts' => [$article + ['mediaIds' => ['med_cover']]]]],
+        ])]);
+        self::$api->on('PATCH', '/api/v1/posts/pst_1', ['json' => self::post([
+            'kind' => 'article',
+            'parts' => [['text' => 'Shorter.', 'article' => ['title' => 'A new title']]],
+        ])]);
+
+        $created = $this->social->posts->create($article + ['networks' => ['x'], 'idempotencyKey' => 'k']);
+        self::assertSame(
+            '{"text":"# Why\\n\\nIt was **slow**.","article":{"title":"How we cut our build time in half","cover":"med_cover"},"networks":["x"],"idempotencyKey":"k"}',
+            self::$api->seen()[0]->body,
+        );
+        self::assertSame('article', $created->kind);
+        self::assertSame("# Why\n\nIt was **slow**.", $created->parts[0]->text);
+        $sent = $created->parts[0]->article;
+        self::assertInstanceOf(Article::class, $sent);
+        self::assertSame('How we cut our build time in half', $sent->title);
+        self::assertSame('med_cover', $sent->cover);
+        self::assertSame('med_cover', $created->targets[0]->parts[0]->article?->cover);
+
+        // No cover: it is left out of the body, never sent as null.
+        $edited = $this->social->posts->update('pst_1', ['parts' => [['text' => 'Shorter.', 'article' => ['title' => 'A new title']]]]);
+        self::assertSame('{"parts":[{"text":"Shorter.","article":{"title":"A new title"}}]}', self::$api->seen()[1]->body);
+        $changed = $edited->parts[0]->article;
+        self::assertInstanceOf(Article::class, $changed);
+        self::assertSame('A new title', $changed->title);
+        self::assertNull($changed->cover);
+    }
+
+    public function testAPartThatIsNotAnArticleHasNoArticleAndOlderServersStillParse(): void
+    {
+        // An older server sends no article, documents, articles or allowsArticles.
+        self::$api->on('GET', '/api/v1/posts/pst_1', ['json' => self::post(['parts' => [['text' => 'hello', 'mediaIds' => []]]])]);
+        self::$api->on('GET', '/api/v1/networks', ['json' => ['networks' => [
+            ['id' => 'x', 'name' => 'X', 'characterLimit' => 280, 'threads' => true, 'maxImages' => 4, 'documents' => false, 'articles' => true],
+            ['id' => 'linkedin', 'name' => 'LinkedIn', 'characterLimit' => 3000, 'threads' => false, 'maxImages' => 9, 'documents' => true, 'articles' => false],
+            ['id' => 'old', 'name' => 'Old', 'characterLimit' => 300, 'threads' => true, 'maxImages' => 4],
+        ]]]);
+        self::$api->on('GET', '/api/v1/accounts', ['json' => ['accounts' => [
+            ['id' => 'acc_1', 'network' => 'x', 'status' => 'active', 'x' => ['subscription' => 'Premium', 'longPosts' => 'auto', 'allowsLongPosts' => true, 'allowsArticles' => true]],
+            ['id' => 'acc_2', 'network' => 'x', 'status' => 'active', 'x' => ['subscription' => null, 'longPosts' => 'auto', 'allowsLongPosts' => false]],
+        ]]]);
+
+        $post = $this->social->posts->get('pst_1');
+        self::assertSame('post', $post->kind);
+        self::assertNull($post->parts[0]->article);
+
+        [$x, $linkedin, $old] = $this->social->networks->list();
+        self::assertTrue($x->articles);
+        self::assertFalse($x->documents);
+        self::assertFalse($linkedin->articles);
+        self::assertTrue($linkedin->documents);
+        self::assertFalse($old->articles);
+        self::assertFalse($old->documents);
+
+        [$premium, $free] = $this->social->accounts->list();
+        self::assertTrue($premium->x['allowsArticles'] ?? null);
+        self::assertNull($free->x['allowsArticles'] ?? null);
     }
 
     public function testSendsAnEmptyAccountListAsIsSoItNeverMeansEveryAccount(): void

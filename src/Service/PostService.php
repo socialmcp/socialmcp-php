@@ -18,15 +18,17 @@ final class PostService extends AbstractService
      *
      * @param array{
      *     text?: string,
-     *     parts?: list<array{text: string, mediaIds?: list<string>}>,
+     *     article?: array{title: string, cover?: string},
+     *     parts?: list<array{text: string, mediaIds?: list<string>, article?: array{title: string, cover?: string}}>,
      *     networks?: list<string>,
      *     accounts?: list<string>,
      *     scheduledAt?: string|\DateTimeInterface,
      *     postingTime?: string|\DateTimeInterface,
-     *     overrides?: array<string, list<array{text: string, mediaIds?: list<string>}>>,
+     *     overrides?: array<string, list<array{text: string, mediaIds?: list<string>, article?: array{title: string, cover?: string}}>>,
      *     idempotencyKey?: string,
      *     tiktok?: array<string, array<string, mixed>>,
-     * } $params `text` (one part) or `parts` (a thread); `networks` or `accounts` (default: your default
+     * } $params `text` (one part) or `parts` (a thread); `article` with `text` publishes it as an X Article with
+     *          that title (the text is its body in Markdown; `cover` is a media id); `networks` or `accounts` (default: your default
      *          networks); `scheduledAt` (omit to post now) or `postingTime` ('next', or an open slot);
      *          `overrides` (a network's own version); `idempotencyKey`; `tiktok` options by account id
      * @param array{timeout?: float|int, maxRetries?: int} $opts
@@ -123,12 +125,13 @@ final class PostService extends AbstractService
      *
      * @param array{
      *     text?: string,
-     *     parts?: list<array{text: string, mediaIds?: list<string>}>,
+     *     parts?: list<array{text: string, mediaIds?: list<string>, article?: array{title: string, cover?: string}}>,
      *     scheduledAt?: string|\DateTimeInterface,
      *     postingTime?: string|\DateTimeInterface,
-     *     overrides?: array<string, list<array{text: string, mediaIds?: list<string>}>>,
+     *     overrides?: array<string, list<array{text: string, mediaIds?: list<string>, article?: array{title: string, cover?: string}}>>,
      *     tiktok?: array<string, array<string, mixed>>,
-     * } $patch
+     * } $patch `text`: new text (an Article keeps its title and cover; to change those, send `parts` with
+     *         `article`)
      * @param array{timeout?: float|int, maxRetries?: int} $opts
      */
     public function update(string $id, array $patch, array $opts = []): Post

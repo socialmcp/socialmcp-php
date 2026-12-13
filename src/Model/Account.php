@@ -16,7 +16,10 @@ final class Account extends Model
     public readonly string $status;
     public readonly ?string $tokenExpiresAt;
     public readonly string $connectedAt;
-    /** @var array<string, mixed>|null X only: `subscription`, `longPosts`, `allowsLongPosts` */
+    /**
+     * @var array<string, mixed>|null X only: `subscription`, `longPosts`, `allowsLongPosts`, and `allowsArticles`
+     *                                (whether the account can publish X Articles: it has an X subscription)
+     */
     public readonly ?array $x;
     /** @var list<PostingTime>|null when you usually post here; null: not set up yet, empty: none */
     public readonly ?array $postingTimes;

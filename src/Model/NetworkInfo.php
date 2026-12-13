@@ -16,6 +16,10 @@ final class NetworkInfo extends Model
     public readonly bool $threads;
     /** Images per post (per part in a thread). */
     public readonly int $maxImages;
+    /** Takes a PDF document in a post (LinkedIn shows it as a carousel). */
+    public readonly bool $documents;
+    /** Has Articles: long-form posts with a title, written in Markdown (X, for accounts with an X subscription). */
+    public readonly bool $articles;
 
     public function __construct(array $data)
     {
@@ -25,5 +29,7 @@ final class NetworkInfo extends Model
         $this->characterLimit = self::int($data, 'characterLimit');
         $this->threads = self::bool($data, 'threads');
         $this->maxImages = self::int($data, 'maxImages');
+        $this->documents = self::bool($data, 'documents');
+        $this->articles = self::bool($data, 'articles');
     }
 }
