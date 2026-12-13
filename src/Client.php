@@ -38,7 +38,7 @@ use SocialMCP\Service\UploadService;
  */
 final class Client
 {
-    public const VERSION = '0.1.0';
+    public const VERSION = '0.2.0';
     public const DEFAULT_BASE_URL = 'https://getsocialmcp.com/api/v1';
     private const KEYS_URL = 'https://getsocialmcp.com/app/settings?section=developers';
     private const RETRY_STATUSES = [408, 500, 502, 503, 504];
